@@ -11,6 +11,12 @@ func routes(_ app: Application) throws {
         )
     }.excludeFromOpenAPI()
 
+    app.stoplightDocumentation(
+        "docs",
+        openAPIPath: "/swagger",
+        title: "AppTracker"
+    )
+
     try app.register(collection: DesignerController())
     try app.register(collection: AppInfoController())
     try app.register(collection: IconPackController())
