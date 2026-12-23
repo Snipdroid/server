@@ -1,11 +1,9 @@
 import Fluent
-import FluentDTOMacro
 import Vapor
 
 import struct Foundation.Date
 import struct Foundation.UUID
 
-@FluentDTO(includeRelations: .none)
 final class AppIcon: Model, Content, @unchecked Sendable {
     static let schema = "app_icons"
 
@@ -47,7 +45,23 @@ final class AppIcon: Model, Content, @unchecked Sendable {
     }
 }
 
-extension AppIconDTO: Content {}
+extension AppIcon {
+    public func toDTO(
+        publicEndpoint: String? = Environment.get("AWS_PUBLIC_ENDPOINT")
+    ) -> AppIconDTO {
+        let url = publicEndpoint.map { "\($0)/\(objectKey)" } ?? "/\(objectKey)"
+
+        return AppIconDTO(
+            id: id,
+            objectKey: objectKey,
+            url: url,
+            contentType: contentType,
+            fileSize: fileSize,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
+    }
+}
 
 struct CreateAppIcon: AsyncMigration {
     func prepare(on database: Database) async throws {

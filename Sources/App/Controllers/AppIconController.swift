@@ -40,7 +40,7 @@ struct AppIconController: RouteCollection {
             .openAPI(
                 summary: "Confirm icon upload",
                 body: .type(AppIconConfirmUploadRequest.self),
-                response: .type(AppIconConfirmUploadResponse.self)
+                response: .type(AppIconDTO.self)
             )
     }
 
@@ -97,7 +97,7 @@ struct AppIconController: RouteCollection {
     }
 
     @Sendable
-    func confirmUpload(req: Request) async throws -> AppIconConfirmUploadResponse {
+    func confirmUpload(req: Request) async throws -> AppIconDTO {
         let input = try req.content.decode(AppIconConfirmUploadRequest.self)
 
         guard let appInfo = try await AppInfo.find(input.appInfoId, on: req.db) else {
@@ -140,10 +140,7 @@ struct AppIconController: RouteCollection {
             }
         }
 
-        let publicBase = req.aws.s3PublicEndpoint ?? req.aws.s3.endpoint
-        let iconURL = try s3URL(base: publicBase, path: "/\(input.objectKey)")
-
-        return .init(icon: icon.toDTO(), iconURL: iconURL)
+        return icon.toDTO()
     }
 
     private func s3URL(base: String, path: String) throws -> URL {

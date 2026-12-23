@@ -33,7 +33,6 @@ public func configure(_ app: Application) async throws {
     }
 
     app.aws.s3Bucket = Environment.get("AWS_S3_BUCKET") ?? "apptracker"
-    app.aws.s3PublicEndpoint = Environment.get("AWS_PUBLIC_ENDPOINT")
 
     guard let jwtSecret = Environment.get("JWT_SECRET") else {
         fatalError("JWT_SECRET environment variable is required")

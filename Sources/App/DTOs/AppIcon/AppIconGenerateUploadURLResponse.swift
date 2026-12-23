@@ -25,9 +25,3 @@ struct AppIconConfirmUploadRequest: Content {
     let appInfoId: UUID
     let objectKey: String
 }
-
-@OpenAPIDescriptable
-struct AppIconConfirmUploadResponse: Content {
-    let icon: AppIconDTO
-    let iconURL: URL
-}

@@ -23,8 +23,4 @@ extension Request.AWS {
     public var s3Bucket: String {
         return request.application.aws.s3Bucket
     }
-
-    public var s3PublicEndpoint: String? {
-        return request.application.aws.s3PublicEndpoint
-    }
 }

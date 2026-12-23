@@ -106,6 +106,7 @@ struct AppInfoController: RouteCollection {
         // Keep existing Fluent implementation for count-based sorting
         var queryBuilder: QueryBuilder<AppInfo> = AppInfo.query(on: req.db)
             .with(\.$localizedNames)
+            .with(\.$icon)
 
         // Step 1: Handle unified `query` parameter (searches all fields)
         if let simpleQuery = query.query, !simpleQuery.isEmpty {
@@ -354,6 +355,7 @@ struct AppInfoController: RouteCollection {
         let appInfos = try await AppInfo.query(on: req.db)
             .filter(\.$id ~~ appInfoIds)
             .with(\.$localizedNames)
+            .with(\.$icon)
             .all()
 
         // Create lookup map
@@ -408,6 +410,7 @@ struct AppInfoController: RouteCollection {
             .filter(\.$packageName ~~ components.map { $0.0 })
             .filter(\.$mainActivity ~~ components.map { $0.1 })
             .with(\.$localizedNames)
+            .with(\.$icon)
             .all()
             .map { $0.toDTO() }
     }

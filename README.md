@@ -25,7 +25,9 @@ OIDC_AUDIENCE=your-client-id
 # AWS S3-compatible storage (optional)
 AWS_ACCESS_KEY_ID=your_access_key
 AWS_SECRET_ACCESS_KEY=your_secret_key
-AWS_ENDPOINT=your_s3_endpoint
+AWS_PRIVATE_ENDPOINT=https://your-account-id.r2.cloudflarestorage.com
+AWS_PUBLIC_ENDPOINT=https://icons.example.com # No trailing slash
+AWS_S3_BUCKET=apptracker
 
 # Logging
 LOG_LEVEL=debug
