@@ -5,10 +5,10 @@ import VaporToOpenAPI
 
 struct AppIconController: RouteCollection {
     private static let maxIconSize = 512 * 1024
-    private static let allowedContentTypes: [String: String] = [
-        "image/png": "png",
-        "image/webp": "webp",
-        "image/jpeg": "jpg",
+    private static let allowedContentTypes: [String: (mediaType: HTTPMediaType, ext: String)] = [
+        HTTPMediaType.png.serialize(): (.png, "png"),
+        HTTPMediaType.webp.serialize(): (.webp, "webp"),
+        HTTPMediaType.jpeg.serialize(): (.jpeg, "jpg"),
     ]
 
     func boot(routes: RoutesBuilder) throws {
@@ -59,7 +59,7 @@ struct AppIconController: RouteCollection {
     func generateUploadURL(req: Request) async throws -> AppIconGenerateUploadURLResponse {
         let input = try req.content.decode(AppIconUploadURLRequest.self)
 
-        guard let ext = Self.allowedContentTypes[input.contentType.lowercased()] else {
+        guard let matched = Self.allowedContentTypes[input.contentType.lowercased()] else {
             throw Abort(.badRequest, reason: "Unsupported contentType")
         }
         guard (1...Self.maxIconSize).contains(input.contentLength) else {
@@ -69,19 +69,22 @@ struct AppIconController: RouteCollection {
             throw Abort(.notFound)
         }
 
-        let objectKey = "icons/\(appInfo.packageName)/\(input.appInfoId.uuidString.lowercased())/\(UUID().uuidString.lowercased()).\(ext)"
-        let uploadURL = try s3URL(base: req.aws.s3.endpoint, path: "/\(req.aws.s3Bucket)/\(objectKey)")
-
-        let requiredHeaders: [String: String] = [
-            "Content-Type": input.contentType.lowercased(),
-            "Content-Length": String(input.contentLength),
-            "Cache-Control": "public, max-age=31536000, immutable",
-        ]
+        let objectKey =
+            "icons/\(appInfo.packageName)/\(input.appInfoId.uuidString.lowercased())/\(UUID().uuidString.lowercased()).\(matched.ext)"
+        let uploadURL = try s3URL(
+            base: req.aws.s3.endpoint, path: "/\(req.aws.s3Bucket)/\(objectKey)")
 
         var signHeaders = HTTPHeaders()
-        for (k, v) in requiredHeaders {
-            signHeaders.replaceOrAdd(name: k, value: v)
-        }
+        signHeaders.contentType = matched.mediaType
+        signHeaders.replaceOrAdd(name: .contentLength, value: String(input.contentLength))
+        signHeaders.cacheControl = .init(
+            isPublic: true,
+            immutable: true,
+            maxAge: 31_536_000
+        )
+
+        let requiredHeaders = Dictionary(
+            uniqueKeysWithValues: signHeaders.map { ($0.name, $0.value) })
 
         let signedURL = try await req.aws.s3.signURL(
             url: uploadURL,
@@ -101,7 +104,8 @@ struct AppIconController: RouteCollection {
             throw Abort(.notFound)
         }
 
-        let expectedPrefix = "icons/\(appInfo.packageName)/\(input.appInfoId.uuidString.lowercased())/"
+        let expectedPrefix =
+            "icons/\(appInfo.packageName)/\(input.appInfoId.uuidString.lowercased())/"
         guard input.objectKey.hasPrefix(expectedPrefix) else {
             throw Abort(.badRequest, reason: "Invalid objectKey")
         }
@@ -110,24 +114,30 @@ struct AppIconController: RouteCollection {
             .init(bucket: req.aws.s3Bucket, key: input.objectKey)
         )
 
-        let icon: AppIcon
-        if let existing = try await AppIcon.query(on: req.db)
+        let icon =
+            try await AppIcon.query(on: req.db)
             .filter(\.$appInfo.$id == input.appInfoId)
             .first()
-        {
-            existing.objectKey = input.objectKey
-            existing.contentType = head.contentType
-            existing.fileSize = head.contentLength.map(Int.init)
-            try await existing.update(on: req.db)
-            icon = existing
-        } else {
-            icon = AppIcon(
-                appInfoId: input.appInfoId,
-                objectKey: input.objectKey,
-                contentType: head.contentType,
-                fileSize: head.contentLength.map(Int.init)
-            )
-            try await icon.save(on: req.db)
+            ?? AppIcon(appInfoId: input.appInfoId, objectKey: input.objectKey)
+
+        let oldObjectKey = icon.objectKey != input.objectKey ? icon.objectKey : nil
+
+        icon.objectKey = input.objectKey
+        icon.contentType = head.contentType
+        icon.fileSize = head.contentLength.map(Int.init)
+        try await icon.save(on: req.db)
+
+        if let oldObjectKey {
+            do {
+                _ = try await req.aws.s3.deleteObject(
+                    .init(bucket: req.aws.s3Bucket, key: oldObjectKey),
+                    logger: req.logger
+                )
+            } catch {
+                req.logger.warning(
+                    "Failed to delete old icon object '\(oldObjectKey)': \(error)"
+                )
+            }
         }
 
         let publicBase = req.aws.s3PublicEndpoint ?? req.aws.s3.endpoint
