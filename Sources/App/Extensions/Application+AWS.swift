@@ -47,7 +47,6 @@ extension Application.AWS {
     }
 }
 
-// Not used
 extension Application.AWS {
     struct S3BucketKey: StorageKey {
         typealias Value = String

@@ -20,8 +20,11 @@ extension Request.AWS {
         return request.application.aws.s3
     }
 
-    // Not used
     public var s3Bucket: String {
         return request.application.aws.s3Bucket
+    }
+
+    public var s3PublicEndpoint: String? {
+        return request.application.aws.s3PublicEndpoint
     }
 }

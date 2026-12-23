@@ -1,115 +1,149 @@
 import Fluent
-import PostgresKit
 import SotoS3
 import Vapor
 import VaporToOpenAPI
 
 struct AppIconController: RouteCollection {
+    private static let maxIconSize = 512 * 1024
+    private static let allowedContentTypes: [String: String] = [
+        "image/png": "png",
+        "image/webp": "webp",
+        "image/jpeg": "jpg",
+    ]
+
     func boot(routes: RoutesBuilder) throws {
         let appIcon = routes.grouped("app-icon")
 
         appIcon
-            .get(use: redirect)
+            .get(use: listByPackage)
             .openAPI(
-                summary: "Get app icon",
-                query: .type(AppIconRequest.self)
-            )
-            .response(
-                statusCode: 307,
-                headers: ["Location": .init(schemaObject: .uri)],
-                description: "Redirect",
+                summary: "List app icons by package name",
+                query: .type(AppIconQueryRequest.self),
+                response: .type([AppIconDTO].self)
             )
 
-        appIcon
-            .get("generate-upload-url", use: generateUploadURL)
+        let protected = appIcon.grouped(
+            IconPackVersionAuthenticator(),
+            IconPackVersion.guardMiddleware()
+        )
+
+        protected
+            .post("upload-url", use: generateUploadURL)
             .openAPI(
-                summary: "Generate upload URL",
-                query: .type(UploadRequest.self),
+                summary: "Generate icon upload URL",
+                body: .type(AppIconUploadURLRequest.self),
                 response: .type(AppIconGenerateUploadURLResponse.self)
             )
 
+        protected
+            .post("confirm", use: confirmUpload)
+            .openAPI(
+                summary: "Confirm icon upload",
+                body: .type(AppIconConfirmUploadRequest.self),
+                response: .type(AppIconConfirmUploadResponse.self)
+            )
     }
 
     @Sendable
-    func redirect(req: Request) async throws -> Response {
-        let packageName = try req.query.decode(AppIconRequest.self).packageName
+    func listByPackage(req: Request) async throws -> [AppIconDTO] {
+        let query = try req.query.decode(AppIconQueryRequest.self)
 
-        let iconURL = try getIconURL(req: req, packageName: packageName, for: .download)
-
-        // let signedURL = try await req.aws.s3.signURL(
-        // url: iconURL, httpMethod: .GET, expires: .minutes(60))
-
-        let redirectResponse = req.redirect(to: iconURL.absoluteString, redirectType: .temporary)
-        redirectResponse.headers.cacheControl = .init(
-            mustRevalidated: false,
-            noCache: false,
-            noStore: false,
-            noTransform: false,
-            isPublic: true,
-            isPrivate: false,
-            proxyRevalidate: false,
-            onlyIfCached: false,
-            immutable: true,
-            maxAge: 3300
-        )
-        return redirectResponse
-    }
-
-    fileprivate struct UploadRequest: Content {
-        let packageName: String
+        return try await AppIcon.query(on: req.db)
+            .join(AppInfo.self, on: \AppIcon.$appInfo.$id == \AppInfo.$id)
+            .filter(AppInfo.self, \.$packageName == query.packageName)
+            .all()
+            .map { $0.toDTO() }
     }
 
     @Sendable
     func generateUploadURL(req: Request) async throws -> AppIconGenerateUploadURLResponse {
+        let input = try req.content.decode(AppIconUploadURLRequest.self)
 
-        let uploadRequest = try req.query.decode(UploadRequest.self)
-
-        // 1. Check if the app exists
-        guard
-            (try await AppInfo.query(on: req.db)
-                .filter(\.$packageName == uploadRequest.packageName)
-                .first()) != nil
-        else {
+        guard let ext = Self.allowedContentTypes[input.contentType.lowercased()] else {
+            throw Abort(.badRequest, reason: "Unsupported contentType")
+        }
+        guard (1...Self.maxIconSize).contains(input.contentLength) else {
+            throw Abort(.badRequest, reason: "Invalid contentLength")
+        }
+        guard let appInfo = try await AppInfo.find(input.appInfoId, on: req.db) else {
             throw Abort(.notFound)
         }
 
-        // 2. Get the icon URL
-        let iconURL = try getIconURL(req: req, packageName: uploadRequest.packageName, for: .upload)
+        let objectKey = "icons/\(appInfo.packageName)/\(input.appInfoId.uuidString.lowercased())/\(UUID().uuidString.lowercased()).\(ext)"
+        let uploadURL = try s3URL(base: req.aws.s3.endpoint, path: "/\(req.aws.s3Bucket)/\(objectKey)")
 
-        // 3. Sign the URL
-        let signedURL = try await req.aws.s3.signURL(
-            url: iconURL, httpMethod: .PUT, expires: .minutes(1))
+        let requiredHeaders: [String: String] = [
+            "Content-Type": input.contentType.lowercased(),
+            "Content-Length": String(input.contentLength),
+            "Cache-Control": "public, max-age=31536000, immutable",
+        ]
 
-        return .init(uploadURL: signedURL)
-    }
-
-    fileprivate enum S3Operation {
-        case download
-        case upload
-    }
-
-    private func getIconURL(
-        req: Request, packageName: String, for operation: S3Operation = .download
-    ) throws
-        -> URL
-    {
-        let endpoint =
-            switch operation {
-            case .download: req.application.aws.s3PublicEndpoint ?? req.aws.s3.endpoint
-            case .upload: req.aws.s3.endpoint
-            }
-        guard var components = URLComponents(string: endpoint)
-        else {
-            throw InternalError.invalidUrl(URLComponents.self, req.aws.s3.endpoint)
+        var signHeaders = HTTPHeaders()
+        for (k, v) in requiredHeaders {
+            signHeaders.replaceOrAdd(name: k, value: v)
         }
 
-        components.path = "/apptracker/\(packageName).png"
+        let signedURL = try await req.aws.s3.signURL(
+            url: uploadURL,
+            httpMethod: .PUT,
+            headers: signHeaders,
+            expires: .minutes(5)
+        )
 
-        guard let componentsURL = components.url else {
+        return .init(uploadURL: signedURL, objectKey: objectKey, requiredHeaders: requiredHeaders)
+    }
+
+    @Sendable
+    func confirmUpload(req: Request) async throws -> AppIconConfirmUploadResponse {
+        let input = try req.content.decode(AppIconConfirmUploadRequest.self)
+
+        guard let appInfo = try await AppInfo.find(input.appInfoId, on: req.db) else {
+            throw Abort(.notFound)
+        }
+
+        let expectedPrefix = "icons/\(appInfo.packageName)/\(input.appInfoId.uuidString.lowercased())/"
+        guard input.objectKey.hasPrefix(expectedPrefix) else {
+            throw Abort(.badRequest, reason: "Invalid objectKey")
+        }
+
+        let head = try await req.aws.s3.headObject(
+            .init(bucket: req.aws.s3Bucket, key: input.objectKey)
+        )
+
+        let icon: AppIcon
+        if let existing = try await AppIcon.query(on: req.db)
+            .filter(\.$appInfo.$id == input.appInfoId)
+            .first()
+        {
+            existing.objectKey = input.objectKey
+            existing.contentType = head.contentType
+            existing.fileSize = head.contentLength.map(Int.init)
+            try await existing.update(on: req.db)
+            icon = existing
+        } else {
+            icon = AppIcon(
+                appInfoId: input.appInfoId,
+                objectKey: input.objectKey,
+                contentType: head.contentType,
+                fileSize: head.contentLength.map(Int.init)
+            )
+            try await icon.save(on: req.db)
+        }
+
+        let publicBase = req.aws.s3PublicEndpoint ?? req.aws.s3.endpoint
+        let iconURL = try s3URL(base: publicBase, path: "/\(input.objectKey)")
+
+        return .init(icon: icon.toDTO(), iconURL: iconURL)
+    }
+
+    private func s3URL(base: String, path: String) throws -> URL {
+        guard var components = URLComponents(string: base) else {
+            throw InternalError.invalidUrl(URLComponents.self, base)
+        }
+        components.path = path
+        guard let url = components.url else {
             throw InternalError.invalidUrl(URLComponents.self)
         }
-
-        return componentsURL
+        return url
     }
-
 }

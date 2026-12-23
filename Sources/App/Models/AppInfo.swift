@@ -33,6 +33,9 @@ final class AppInfo: Model, Content, @unchecked Sendable {
     @Field(key: "count")
     var count: Int
 
+    @OptionalChild(for: \.$appInfo)
+    var icon: AppIcon?
+
     @Siblings(through: IconPackApp.self, from: \.$appInfo, to: \.$iconPack)
     var iconPacks: [IconPack]
 

@@ -32,6 +32,7 @@ public func configure(_ app: Application) async throws {
         app.aws.s3 = S3(client: app.aws.client, endpoint: awsPrivateEndpoint)
     }
 
+    app.aws.s3Bucket = Environment.get("AWS_S3_BUCKET") ?? "apptracker"
     app.aws.s3PublicEndpoint = Environment.get("AWS_PUBLIC_ENDPOINT")
 
     guard let jwtSecret = Environment.get("JWT_SECRET") else {
@@ -74,4 +75,6 @@ public func migrations(_ app: Application) async throws {
     app.migrations.add(CreateAppInfoTag())
     app.migrations.add(AddPerformanceIndexes())
     app.migrations.add(CreateIconPackCollaborator())
+    app.migrations.add(AddAppInfoPackageConstraints())
+    app.migrations.add(CreateAppIcon())
 }
